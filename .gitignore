@@ -1,0 +1,10 @@
+.vscode
+**/__pycache__
+.env
+checkpoints
+artifacts
+ztest.ipynb
+.agents
+AGENTS.md
+GEMINI.md
+CODEX.md
