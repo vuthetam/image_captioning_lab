@@ -48,8 +48,8 @@ DATASET_COCO_PATH = Path(os.getenv(
 IMAGES_DIR = Path(os.getenv("IMAGES_DIR", str(ROOT_DIR / "dataset" / "mscoco" / "images")))
 COCO_ANNOTATIONS_DIR = Path(os.getenv("COCO_ANNOTATIONS_DIR", str(DATASET_COCO_PATH.parent / "annotations")))
 
-# Caption-level training/validation and image-level validation/test splits.
-SPLITS_DIR = ARTIFACTS_DIR / "splits"
+# COCO caption-level training/validation and image-level validation/test splits.
+SPLITS_DIR = ARTIFACTS_DIR / "split" / "mscoco"
 safe_mkdir(SPLITS_DIR)
 TRAIN_DF_PATH = SPLITS_DIR / "train_df.parquet"
 VAL_CAPTION_DF_PATH = SPLITS_DIR / "val_caption_df.parquet"

@@ -26,7 +26,40 @@ File Parquet truyền qua `--input-path` cần các cột:
 - `caption` hoặc `raw`: nội dung caption; nếu có cả hai, script dùng `caption`.
 - `filepath`, `filename`: không bắt buộc, mặc định là chuỗi rỗng.
 
-Có thể dùng trực tiếp `train_df.parquet` đã tạo bởi bước tiền xử lý. Khi append, file đầu vào chỉ cần chứa dữ liệu muốn bổ sung.
+Split được phân biệt bằng thư mục dataset, còn tên file dùng `train_df.parquet`, `val_df.parquet`, `test_df.parquet`:
+
+```text
+artifacts/split/
+├── mscoco/
+│   ├── train_df.parquet
+│   ├── val_caption_df.parquet
+│   ├── val_df.parquet
+│   └── test_df.parquet
+└── flickr30k/
+    ├── train_df.parquet
+    └── test_df.parquet
+```
+
+COCO giữ thêm `val_caption_df.parquet` ở dạng mỗi caption một dòng để các bước hiện có tiếp tục sử dụng; `val_df.parquet` gom reference theo ảnh. Script Flickr30k hiện tạo train và test. `TRAIN_DF_PATH`, `VAL_CAPTION_DF_PATH`, `VAL_DF_PATH`, `TEST_DF_PATH` trong config trỏ vào `split/mscoco/`. Khi append dữ liệu Flickr30k, truyền `split/flickr30k/train_df.parquet` qua `--input-path`. Cấu hình không tự di chuyển file từ thư mục `splits/` cũ.
+
+## Bổ sung caption train từ Flickr30k
+
+Script `preprocess_flickr30k.py` tạo cả hai file train và test từ annotation Karpathy:
+
+```bash
+python script/shared/preprocess_flickr30k.py --dataset-path /duong/dan/dataset_flickr30k.json
+```
+
+| Đầu ra mặc định | Cấu trúc | Mục đích |
+| --- | --- | --- |
+| `artifacts/split/flickr30k/train_df.parquet` | Mỗi caption một dòng: `imgid`, `original_imgid`, `filepath`, `filename`, `split`, `raw`, `tokens`. | Truyền vào `--input-path` của script xây metadata KB. |
+| `artifacts/split/flickr30k/test_df.parquet` | Mỗi ảnh một dòng với `all_raws`, `all_tokens`; giữ nguyên ID test. | Reference cho đánh giá như trước. |
+
+Có thể đổi đường dẫn train bằng `--train-output-path` (`args.train_output_path`) và đường dẫn test bằng `--test-output-path` (`args.test_output_path`). Script chỉ lấy `split == "train"` để làm dữ liệu bổ sung; caption val/test không đi vào file train. Không ghi đè các split COCO hiện có.
+
+Flickr30k và COCO dùng các miền `imgid` gốc bị trùng nhau. Vì retrieval offline loại caption của chính ảnh dựa trên `imgid`, script mặc định cộng `1_000_000` vào ID train Flickr30k để tách khỏi miền ID COCO Karpathy. `original_imgid` giữ ID gốc; ID test không đổi. Có thể chỉnh bằng `--train-imgid-offset`; dùng `0` để giữ ID gốc nếu xây kho Flickr30k riêng. Với kho chứa thêm nguồn dữ liệu khác, chọn khoảng ID không trùng các nguồn đó và giữ cùng offset giữa các lần append.
+
+Giữ nguyên retrieval encoder khi append vào index cũ. Nếu tiếp tục dùng captioner/checkpoint hiện có thì không xây lại vocabulary chỉ vì thêm caption vào KB; decoder vẫn sử dụng vocabulary lúc train.
 
 ## Tạo mới hoặc ghi đè
 

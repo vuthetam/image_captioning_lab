@@ -327,6 +327,9 @@ class KBOptionsTests(unittest.TestCase):
             os.environ.pop('KB_NAME', None)
             defaults = runpy.run_path(str(path))
             root = Path(directory) / defaults['RETRIEVAL_SAFE_NAME']
+            for split in ['TRAIN', 'VAL_CAPTION', 'VAL', 'TEST']:
+                self.assertEqual(defaults[f'{split}_DF_PATH'],
+                                 Path(directory) / 'split/mscoco' / f'{split.lower()}_df.parquet')
             self.assertEqual(defaults['KB_DIR'], root / 'knowledge_base/kb')
             self.assertEqual(defaults['RAG_CONTEXTS_DIR'], root / 'rag_contexts/kb')
             for name in ['kb', 'kb_v2']:
