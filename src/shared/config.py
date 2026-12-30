@@ -90,7 +90,7 @@ TEST_IMAGE_EMBEDDINGS_PATH = IMAGE_EMBEDDINGS_DIR / "test_image_embeddings.h5"
 SCENE_GRAPH_MODEL = "lizhuang144/flan-t5-base-VG-factual-sg-id"
 SCENE_GRAPH_BATCH_SIZE = int(os.getenv("SCENE_GRAPH_BATCH_SIZE", "64"))
 KB_I2T_INDEX_BATCH_SIZE = int(os.getenv("KB_I2T_INDEX_BATCH_SIZE", "64"))
-KB_NAME = os.getenv("KB_NAME", "kb").strip()
+KB_NAME = os.getenv("KB_NAME", "mscoco_only").strip()
 if not KB_NAME or KB_NAME == "." or Path(KB_NAME).is_absolute() or ".." in Path(KB_NAME).parts:
     raise ValueError("KB_NAME must be a nonempty relative name without '..'.")
 KB_DIR = ARTIFACTS_DIR / RETRIEVAL_SAFE_NAME / "knowledge_base" / KB_NAME

@@ -4,11 +4,11 @@ Entity IDs and v:/pv: markers guide normalization but never appear in retrieval
 phrases. Explicit quantities are omitted; caption tense is not inferred.
 """
 
+import logging
 import re
 
 import torch
 from factual_scene_graph.parser.scene_graph_parser import SceneGraphParser
-from factual_scene_graph.utils import clean_graph_string, space_out_symbols_in_graph
 from simplenlg.features import Feature, Form
 from simplenlg.framework import LexicalCategory, NLGFactory
 from simplenlg.lexicon import Lexicon
@@ -17,6 +17,10 @@ from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 
 ENTITY_SUFFIX = re.compile(r":\d+$")
+# Complete facts with nonempty fields; commas between facts are optional.
+FACT_PATTERN = r"\(\s*[^(),\s][^(),]*(?:,\s*[^(),\s][^(),]*)*\)"
+GRAPH_PATTERN = re.compile(rf"{FACT_PATTERN}(?:\s*,?\s*{FACT_PATTERN})*")
+logger = logging.getLogger(__name__)
 
 
 def object_label(head: str) -> str:
@@ -44,20 +48,30 @@ class CheckedParser(SceneGraphParser):
         self.parser_type = "default"
 
     def graph_string_to_object(self, text):
-        """Convert FACTUAL tuples directly and robustly into entity/relation dicts.
+        """Keep rejected outputs aligned and log per-graph conversion failures."""
+        if text is None:
+            return None
+        try:
+            return self._convert_graph_string(text)
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+            logger.warning("Skipping FACTUAL graph: %s; output=%r", error, text)
+            return None
+
+    def _convert_graph_string(self, text):
+        """Convert complete FACTUAL tuples into entity/relation dicts.
 
         Handles 1-tuples (entities), 2-tuples (attributes), 3-tuples (triplets/attributes),
         and n-tuples where attribute values or object names contain commas (e.g. sign
         inscriptions, list of items, or geographical entities).
         """
+        if GRAPH_PATTERN.fullmatch(text.strip()) is None:
+            raise ValueError(f"Malformed FACTUAL output: {text!r}")
         graph = {"entities": [], "relations": []}
         entity_map = {}
 
         fact_texts = re.findall(r"\(([^()]*)\)", text)
         for fact_text in fact_texts:
-            parts = [p.strip() for p in fact_text.split(",") if p.strip()]
-            if not parts:
-                continue
+            parts = [p.strip() for p in fact_text.split(",")]
             if len(parts) == 1:
                 self._get_or_create_entity_index(parts[0], graph, entity_map)
             elif len(parts) == 2:
@@ -124,32 +138,27 @@ class CheckedParser(SceneGraphParser):
                 generated_ids, skip_special_tokens=True,
                 clean_up_tokenization_spaces=True,
             )
-            for token_ids, raw_graph in zip(generated_ids, decoded_graphs):
-                if self.tokenizer.eos_token_id not in token_ids:
-                    raise ValueError(
-                        "Graph reached the output limit; adjust PARSING_OPTIONS in build_kb_i2t_metadata.py."
+            for position, (token_ids, raw_graph) in enumerate(
+                zip(generated_ids, decoded_graphs), batch_start
+            ):
+                try:
+                    if self.tokenizer.eos_token_id not in token_ids:
+                        raise ValueError(
+                            f"Graph reached the output limit ({max_output_len}) without EOS."
+                        )
+
+                    raw_graph = raw_graph.strip().removeprefix("Generate Scene Graph:").strip()
+
+                    if GRAPH_PATTERN.fullmatch(raw_graph) is None:
+                        raise ValueError(f"Malformed FACTUAL output: {raw_graph!r}")
+                except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+                    logger.warning(
+                        "Skipping FACTUAL output: %s; caption=%r", error, descriptions[position]
                     )
-
-                raw_graph = raw_graph.replace("Generate Scene Graph:", "").strip()
-
-                if "(" not in raw_graph or ")" not in raw_graph or not raw_graph.startswith("("):
-                    raise ValueError(f"Malformed FACTUAL output: {raw_graph!r}")
-
-                # Robust extraction: split by '), (' delimiter and strip stray parentheses
-                # from each piece. This handles nested parens, unclosed parens, and syntax noise.
-                valid_facts = []
-                for piece in re.split(r"\)\s*,\s*\(", raw_graph):
-                    parts = [p.strip() for p in piece.replace("(", "").replace(")", "").split(",") if p.strip()]
-                    if parts:
-                        valid_facts.append(f"( {', '.join(parts)} )")
-
-                if not valid_facts:
-                    raise ValueError(f"Malformed FACTUAL output: {raw_graph!r}")
-
-                cleaned_graph = clean_graph_string(
-                    space_out_symbols_in_graph(" , ".join(valid_facts))
-                )
-                graph_texts.append(cleaned_graph)
+                    # Keep one slot per caption for the caller's row alignment.
+                    graph_texts.append(None)
+                else:
+                    graph_texts.append(raw_graph)
 
         return graph_texts
 
@@ -257,6 +266,17 @@ class GraphLinearizer:
             predicate, voice = predicate_parts(edge["relation"])
             triplets.append({"subject": objects[subject_id], "predicate": predicate,
                              "object": objects[object_id], "voice": voice})
+
+        # Deduplicate after resolving entity references and removing ID suffixes.
+        objects = list(dict.fromkeys(objects))
+        attributes = [
+            dict(items)
+            for items in dict.fromkeys(tuple(fact.items()) for fact in attributes)
+        ]
+        triplets = [
+            dict(items)
+            for items in dict.fromkeys(tuple(fact.items()) for fact in triplets)
+        ]
         return {
             "objects": objects, "attributes": attributes, "triplets": triplets,
             **self.linearize_facts(objects, attributes, triplets),

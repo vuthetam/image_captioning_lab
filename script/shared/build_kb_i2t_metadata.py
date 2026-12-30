@@ -1,6 +1,8 @@
 """Build or extend caption metadata with FACTUAL graphs and SimpleNLG phrases."""
 import argparse
+from contextlib import contextmanager
 import json
+import logging
 from pathlib import Path
 import sys
 
@@ -13,6 +15,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 from accelerate import PartialState
+from filelock import FileLock
 from tqdm.auto import tqdm
 from src.shared.config import (
     I2T_KB_MANIFEST_PATH,
@@ -25,6 +28,37 @@ from src.shared.knowledge_graph import CheckedParser, GraphLinearizer
 
 # Fixed extraction protocol, independent of the caption decoder's beam settings.
 PARSING_OPTIONS = dict(beam_size=2, max_input_len=128, max_output_len=256)
+logger = logging.getLogger(__name__)
+
+
+class _SharedErrorLogHandler(logging.FileHandler):
+    """Append complete log records safely when multiple GPU ranks share a file."""
+
+    def __init__(self, path):
+        super().__init__(path, mode='a', encoding='utf-8')
+        self.file_lock = FileLock(f'{self.baseFilename}.lock')
+
+    def emit(self, record):
+        with self.file_lock:
+            super().emit(record)
+
+
+@contextmanager
+def _capture_error_log(path):
+    handler = _SharedErrorLogHandler(path)
+    handler.setLevel(logging.WARNING)
+    handler.setFormatter(logging.Formatter(
+        '%(asctime)s [pid %(process)d] %(levelname)s %(name)s: %(message)s'
+    ))
+    loggers = (logger, logging.getLogger('src.shared.knowledge_graph'))
+    for target in loggers:
+        target.addHandler(handler)
+    try:
+        yield
+    finally:
+        for target in loggers:
+            target.removeHandler(handler)
+        handler.close()
 
 
 def parse_build_args(argv=None):
@@ -122,8 +156,10 @@ def build_metadata(train_df_path, metadata_path, revision, device,
     schema = metadata_schema()
     suffix = f'.shard{shard_index}.tmp.parquet' if num_shards > 1 else '.tmp.parquet'
     pending = metadata_path.with_suffix(suffix)
+    skipped = 0
     try:
-        with pq.ParquetWriter(pending, schema) as writer:
+        with _capture_error_log(metadata_path.with_suffix('.errors.log')), \
+                pq.ParquetWriter(pending, schema) as writer:
             for start in tqdm(range(0, len(df_shard), batch_size),
                               desc=f'Building scene graphs [shard {shard_index}/{num_shards}]',
                               leave=False, disable=shard_index != 0):
@@ -137,11 +173,18 @@ def build_metadata(train_df_path, metadata_path, revision, device,
                 for position, graph in enumerate(graphs, start):
                     original = df_shard.iloc[position]
                     try:
+                        if graph is None:
+                            raise ValueError('FACTUAL output was rejected; see parser warning.')
                         normalized = linearizer.normalize(graph)
-                    except (ValueError, KeyError, TypeError) as error:
-                        raise ValueError(f'Invalid graph at row {position}: {error}') from error
-                    if not normalized['objects']:
-                        raise ValueError(f'Empty graph at row {position}; review caption.')
+                        if not normalized['objects']:
+                            raise ValueError('FACTUAL returned an empty graph.')
+                    except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+                        logger.warning(
+                            'Skipping caption [shard %d/%d, row %d, imgid=%s]: %s; caption=%r',
+                            shard_index, num_shards, position, original['imgid'], error, original[cap_col],
+                        )
+                        skipped += 1
+                        continue
                     rows.append({
                         'imgid': int(original['imgid']),
                         'filepath': str(original.get('filepath', '')),
@@ -150,6 +193,9 @@ def build_metadata(train_df_path, metadata_path, revision, device,
                         **normalized,
                     })
                 writer.write_table(pa.Table.from_pylist(rows, schema=schema))
+            if skipped:
+                logger.warning('Skipped %d/%d captions in shard %d/%d.',
+                               skipped, len(df_shard), shard_index, num_shards)
     except BaseException:
         pending.unlink(missing_ok=True)
         raise
@@ -200,6 +246,8 @@ def main(argv=None):
     revision = json.loads(manifest_path.read_text(encoding='utf-8'))['revision']
 
     print(f'[rank {state.process_index}] FACTUAL={SCENE_GRAPH_MODEL}@{revision}; device={device}')
+    if state.is_main_process:
+        print(f'Caption error log: {metadata_path.with_suffix(".errors.log")}')
 
     build_metadata(
         args.input_path, metadata_path, revision, device,
@@ -210,6 +258,8 @@ def main(argv=None):
     state.wait_for_everyone()
 
     if state.is_main_process:
+        # Every rank has closed its log handler before reaching this barrier.
+        Path(f'{metadata_path.with_suffix(".errors.log")}.lock').unlink(missing_ok=True)
         pending_meta = metadata_path.with_suffix('.merged.tmp.parquet')
         merge_shards(state.num_processes, metadata_path, pending_meta,
                      source_metadata_path=source_meta_path)

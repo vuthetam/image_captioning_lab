@@ -1,5 +1,6 @@
 ﻿"""Offline checks: real FACTUAL graph converter and SimpleNLG, no model download."""
 import json
+import logging
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -143,6 +144,39 @@ class KnowledgeGraphTests(unittest.TestCase):
         self.assertEqual(row['object_texts'][0], 'sign:2026')
         self.assertEqual(row['triplet_texts'], ['sign:2026 next to man'])
 
+    def test_deduplication_after_resolving_entity_ids(self):
+        source = {
+            'entities': [entity('adult', attributes=('young',)),
+                         entity('adult:1', attributes=('young', 'old')),
+                         entity('cellphone'), entity('table')],
+            'relations': [
+                {'subject': 1, 'relation': 'v:hold', 'object': 2},
+                {'subject': 0, 'relation': 'v:hold', 'object': 2},
+                {'subject': 1, 'relation': 'next to', 'object': 3},
+                {'subject': 3, 'relation': 'next to', 'object': 1},
+                {'subject': 1, 'relation': 'pv:hold', 'object': 2},
+                {'subject': 1, 'relation': 'next to', 'object': 3},
+            ],
+        }
+        row = self.linearizer.normalize(source)
+        self.assertEqual(row['objects'], ['adult', 'cellphone', 'table'])
+        self.assertEqual(row['object_texts'], ['adult', 'cellphone', 'table'])
+        self.assertEqual(row['attributes'], [
+            {'object': 'adult', 'attribute': 'young'},
+            {'object': 'adult', 'attribute': 'old'},
+        ])
+        self.assertEqual(row['attribute_texts'], ['young adult', 'old adult'])
+        self.assertEqual(row['triplets'], [
+            {'subject': 'adult', 'predicate': 'hold', 'object': 'cellphone', 'voice': 'active'},
+            {'subject': 'adult', 'predicate': 'next to', 'object': 'table', 'voice': 'unspecified'},
+            {'subject': 'table', 'predicate': 'next to', 'object': 'adult', 'voice': 'unspecified'},
+            {'subject': 'adult', 'predicate': 'hold', 'object': 'cellphone', 'voice': 'passive'},
+        ])
+        self.assertEqual(row['triplet_texts'], [
+            'adult holding cellphone', 'adult next to table',
+            'table next to adult', 'adult held cellphone',
+        ])
+
     def test_invalid_references_rejected(self):
         broken = graph()
         broken['relations'][0]['subject'] = 4
@@ -255,7 +289,8 @@ class KnowledgeGraphTests(unittest.TestCase):
                 self.assertEqual(expected_options, actual_options)
                 self.assertEqual(original.tokenizer.batch_decode.call_args.kwargs,
                                  checked.tokenizer.batch_decode.call_args.kwargs)
-                self.assertEqual(results[0], results[1])
+                # Preserve the decoded text instead of repairing/reordering facts.
+                self.assertEqual(results[1], [checked.tokenizer.text])
 
     def test_truncation_and_malformed_output_rejected(self):
         parser = self.make_parser()
@@ -263,12 +298,212 @@ class KnowledgeGraphTests(unittest.TestCase):
             parser.parse(['caption'], max_input_len=2)
         bad_model = Model()
         bad_model.eos = 7
-        with self.assertRaisesRegex(ValueError, 'output limit'):
-            self.make_parser(model=bad_model).parse(['caption'])
+        with self.assertLogs('src.shared.knowledge_graph', level='WARNING') as log:
+            self.assertEqual(self.make_parser(model=bad_model).parse(['caption']), [None])
+        self.assertIn('output limit', '\n'.join(log.output))
+        self.assertIn("caption='caption'", '\n'.join(log.output))
         t = Tokenizer()
         t.text = '( man , ride , bicycle'
-        with self.assertRaisesRegex(ValueError, 'Malformed'):
-            self.make_parser(tokenizer=t).parse(['caption'])
+        with self.assertLogs('src.shared.knowledge_graph', level='WARNING') as log:
+            self.assertEqual(self.make_parser(tokenizer=t).parse(['caption']), [None])
+        self.assertIn('Malformed', '\n'.join(log.output))
+
+    def test_malformed_graph_structure_is_not_repaired(self):
+        for text in [
+            '( adult, v:hold, cellphone ), ( adult:',
+            '( man ) ,',
+            '( man ) trailing text',
+            '( man ) Generate Scene Graph: , ( bird )',
+            'leading text ( man )',
+            '( man ))',
+            '(( man ))',
+            '( man ) , , ( bird )',
+            '( )',
+            '( man, , bird )',
+            '( , man )',
+            '( man, )',
+        ]:
+            with self.subTest(text=text):
+                tokenizer = Tokenizer()
+                tokenizer.text = text
+                parser = self.make_parser(tokenizer=tokenizer)
+                with self.assertLogs('src.shared.knowledge_graph', level='WARNING'):
+                    self.assertEqual(parser.parse(['broken']), [None])
+                    self.assertEqual(parser.parse(['broken'], return_text=True), [None])
+                    self.assertIsNone(parser.graph_string_to_object(text))
+
+    def test_commas_between_complete_facts_are_optional(self):
+        for text in [
+            '( man ), ( bird ), ( dog )',
+            '( man ) ( bird ) ( dog )',
+            '(man)(bird)(dog)',
+            '( man ),\n( bird )\n( dog )',
+        ]:
+            with self.subTest(text=text):
+                tokenizer = Tokenizer()
+                tokenizer.text = text
+                parser = self.make_parser(tokenizer=tokenizer)
+                self.assertEqual(parser.parse(['caption'], return_text=True), [text])
+                row = self.linearizer.normalize(parser.parse(['caption'])[0])
+                self.assertEqual(row['objects'], ['man', 'bird', 'dog'])
+
+    def test_valid_graph_whitespace_and_commas_preserve_facts(self):
+        tokenizer = Tokenizer()
+        tokenizer.text = (
+            '  ( man:1 , v:hold , cellphone ) ,\n'
+            '(man:1,v:hold,cellphone), ( sign, is, red, white ), ( bird )  '
+        )
+        parser = self.make_parser(tokenizer=tokenizer)
+        self.assertEqual(parser.parse(['caption'], return_text=True), [tokenizer.text.strip()])
+        row = self.linearizer.normalize(parser.parse(['caption'])[0])
+        self.assertEqual(row['objects'], ['man', 'cellphone', 'sign', 'bird'])
+        self.assertEqual(row['triplet_texts'], ['man holding cellphone'])
+        self.assertEqual(row['attributes'], [{'object': 'sign', 'attribute': 'red, white'}])
+
+    def test_malformed_graph_with_eos_is_excluded_from_metadata(self):
+        tokenizer = Tokenizer()
+        tokenizer.batch_decode = Mock(return_value=[
+            '( man, v:hold, cellphone )',
+            '( adult:1, v:hold, soda can ), ( adult:',
+            '( woman, v:hold, ball )',
+        ])
+        parser = self.make_parser(tokenizer=tokenizer)
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            train, output = folder / 'train.parquet', folder / 'metadata.parquet'
+            pd.DataFrame({'imgid': [1, 2, 3], 'caption': ['first', 'broken', 'last'],
+                          'tokens': [['first'], ['broken'], ['last']]}).to_parquet(train)
+            with patch('script.shared.build_kb_i2t_metadata.CheckedParser', return_value=parser), \
+                    self.assertLogs(level='WARNING') as log:
+                pending = build_metadata(train, output, 'fixed', 'cpu')
+            rows = pq.read_table(pending).to_pylist()
+            self.assertEqual([row['imgid'] for row in rows], [1, 3])
+            self.assertEqual([row['caption'] for row in rows], ['first', 'last'])
+            self.assertEqual([row['triplets'][0]['subject'] for row in rows], ['man', 'woman'])
+            self.assertIn('Malformed FACTUAL output', '\n'.join(log.output))
+            self.assertIn("caption='broken'", '\n'.join(log.output))
+            saved_log = output.with_suffix('.errors.log').read_text(encoding='utf-8')
+            self.assertIn('Malformed FACTUAL output', saved_log)
+            self.assertIn("caption='broken'", saved_log)
+            self.assertIn('imgid=2', saved_log)
+            self.assertIn('Skipped 1/3 captions', saved_log)
+
+    def test_rejected_outputs_keep_caption_positions_across_batches(self):
+        tokenizer = Tokenizer()
+        tokenizer.batch_decode = Mock(side_effect=[
+            ['( man )', '( missing eos )'],
+            ['( bird )', 'not a graph'],
+            ['( dog )'],
+        ])
+        model = Model()
+        model.generate = Mock(side_effect=[
+            torch.tensor([[0, 7, 1], [0, 7, 7]]),
+            torch.tensor([[0, 7, 1], [0, 7, 1]]),
+            torch.tensor([[0, 7, 1]]),
+        ])
+        parser = self.make_parser(tokenizer=tokenizer, model=model)
+        with self.assertLogs('src.shared.knowledge_graph', level='WARNING') as log:
+            results = parser.parse(['first', 'second', 'third', 'fourth', 'fifth'], batch_size=2)
+        self.assertEqual(len(results), 5)
+        self.assertIsNone(results[1])
+        self.assertIsNone(results[3])
+        self.assertEqual([results[i]['entities'][0]['head'] for i in (0, 2, 4)],
+                         ['man', 'bird', 'dog'])
+        self.assertIn("caption='second'", '\n'.join(log.output))
+        self.assertIn("caption='fourth'", '\n'.join(log.output))
+        self.assertEqual(model.generate.call_count, 3)  # No retries.
+
+    def test_graph_conversion_failure_only_rejects_that_output(self):
+        tokenizer = Tokenizer()
+        tokenizer.batch_decode = Mock(return_value=['( man )', '( bad )', '( bird )'])
+        parser = self.make_parser(tokenizer=tokenizer)
+        convert_entity = parser._get_or_create_entity_index
+
+        def checked_entity(name, graph, entity_map):
+            if name == 'bad':
+                raise ValueError('Invalid generated entity')
+            return convert_entity(name, graph, entity_map)
+
+        with patch.object(parser, '_get_or_create_entity_index', side_effect=checked_entity), \
+                self.assertLogs('src.shared.knowledge_graph', level='WARNING') as log:
+            results = parser.parse(['first', 'second', 'third'])
+        self.assertIsNone(results[1])
+        self.assertEqual([results[i]['entities'][0]['head'] for i in (0, 2)], ['man', 'bird'])
+        self.assertIn('Invalid generated entity', '\n'.join(log.output))
+
+    def test_batch_generation_errors_still_propagate(self):
+        parser = self.make_parser()
+        parser.model.generate = Mock(side_effect=RuntimeError('generation failed'))
+        with self.assertRaisesRegex(RuntimeError, 'generation failed'):
+            parser.parse(['first', 'second'])
+        parser.model.generate.assert_called_once()
+
+    def test_metadata_skips_rejected_and_invalid_graphs_without_shifting_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            train, output = folder / 'train.parquet', folder / 'metadata.parquet'
+            captions = ['rejected', 'first valid', 'bad reference', 'empty graph', 'last valid']
+            pd.DataFrame({'imgid': range(5), 'raw': captions,
+                          'tokens': [caption.split() for caption in captions]}).to_parquet(train)
+            invalid = graph()
+            invalid['relations'][0]['object'] = 99
+            parser = SimpleNamespace(parse=Mock(return_value=[
+                None, graph('man'), invalid, {'entities': [], 'relations': []}, graph('woman'),
+            ]))
+            with patch('script.shared.build_kb_i2t_metadata.CheckedParser', return_value=parser), \
+                    self.assertLogs('script.shared.build_kb_i2t_metadata', level='WARNING') as log:
+                pending = build_metadata(train, output, 'fixed', 'cpu')
+            rows = pq.read_table(pending).to_pylist()
+            self.assertEqual([row['imgid'] for row in rows], [1, 4])
+            self.assertEqual([row['caption'] for row in rows], ['first valid', 'last valid'])
+            self.assertEqual([row['tokens'] for row in rows], [['first', 'valid'], ['last', 'valid']])
+            self.assertEqual([row['triplets'][0]['subject'] for row in rows], ['man', 'woman'])
+            for caption in ('rejected', 'bad reference', 'empty graph'):
+                self.assertIn(f"caption={caption!r}", '\n'.join(log.output))
+            self.assertIn('Skipped 3/5 captions', '\n'.join(log.output))
+            parser.parse.assert_called_once()
+
+    def test_error_log_survives_failure_and_appends_on_rerun(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            train, output = folder / 'train.parquet', folder / 'metadata.parquet'
+            pd.DataFrame({'imgid': [1, 2], 'caption': ['first', 'second'],
+                          'tokens': [['first'], ['second']]}).to_parquet(train)
+            loggers = [logging.getLogger(name) for name in
+                       ('script.shared.build_kb_i2t_metadata', 'src.shared.knowledge_graph')]
+            original_handlers = [list(target.handlers) for target in loggers]
+            parser = SimpleNamespace(parse=Mock(side_effect=[[None], RuntimeError('generation failed')]))
+            with patch('script.shared.build_kb_i2t_metadata.CheckedParser', return_value=parser), \
+                    self.assertLogs(level='WARNING'), \
+                    self.assertRaisesRegex(RuntimeError, 'generation failed'):
+                build_metadata(train, output, 'fixed', 'cpu', batch_size=1)
+            log_path = output.with_suffix('.errors.log')
+            first_log = log_path.read_text(encoding='utf-8')
+            self.assertIn("caption='first'", first_log)
+            self.assertFalse(output.with_suffix('.tmp.parquet').exists())
+            self.assertEqual([target.handlers for target in loggers], original_handlers)
+            parser = SimpleNamespace(parse=Mock(return_value=[None, None]))
+            with patch('script.shared.build_kb_i2t_metadata.CheckedParser', return_value=parser), \
+                    self.assertLogs(level='WARNING'):
+                build_metadata(train, output, 'fixed', 'cpu')
+            saved_log = log_path.read_text(encoding='utf-8')
+            self.assertTrue(saved_log.startswith(first_log))
+            self.assertEqual(saved_log.count("caption='first'"), 2)
+            self.assertEqual(saved_log.count("caption='second'"), 1)
+            self.assertEqual([target.handlers for target in loggers], original_handlers)
+
+    def test_all_rejected_graphs_produce_valid_empty_parquet(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            train, output = folder / 'train.parquet', folder / 'metadata.parquet'
+            pd.DataFrame({'imgid': [1, 2], 'caption': ['first', 'second'],
+                          'tokens': [['first'], ['second']]}).to_parquet(train)
+            parser = SimpleNamespace(parse=Mock(return_value=[None, None]))
+            with patch('script.shared.build_kb_i2t_metadata.CheckedParser', return_value=parser), \
+                    self.assertLogs('script.shared.build_kb_i2t_metadata', level='WARNING'):
+                pending = build_metadata(train, output, 'fixed', 'cpu')
+            self.assertEqual(pq.read_table(pending).num_rows, 0)
+            self.assertEqual(pq.read_schema(pending), metadata_schema())
 
     def test_parquet_roundtrip_and_rebuild(self):
         with tempfile.TemporaryDirectory() as folder:

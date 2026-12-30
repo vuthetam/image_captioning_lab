@@ -5,6 +5,7 @@ torchvision==0.21.0
 accelerate
 transformers==5.17.0
 huggingface-hub
+filelock
 
 numpy
 pandas

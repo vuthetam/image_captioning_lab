@@ -2,6 +2,8 @@
 
 from contextlib import ExitStack
 import json
+import logging
+import multiprocessing
 from pathlib import Path
 import runpy
 import tempfile
@@ -42,6 +44,17 @@ def vectors(captions):
     return torch.nn.functional.normalize(torch.stack([torch.ones_like(values), values], dim=1), dim=-1)
 
 
+def write_shared_error_log(path, rank):
+    handler = metadata_script._SharedErrorLogHandler(path)
+    try:
+        for position in range(20):
+            message = json.dumps({'rank': rank, 'position': position,
+                                  'caption': 'caption lỗi ' * 200}, ensure_ascii=False)
+            handler.handle(logging.LogRecord('test', logging.WARNING, __file__, 0, message, (), None))
+    finally:
+        handler.close()
+
+
 class CaptionEncoder:
     visual = SimpleNamespace(output_dim=2)
 
@@ -73,13 +86,15 @@ class KBBuildTests(unittest.TestCase):
         self.state = SimpleNamespace(device='cpu', process_index=0, num_processes=1,
                                      is_main_process=True, wait_for_everyone=lambda: None)
 
-    def metadata(self, mode='append', source=None, output=None):
+    def metadata(self, mode='append', source=None, output=None, rejected_captions=()):
         source = self.source if source is None else source
         output = self.output if output is None else output
         args = ['--mode', mode, '--input-path', str(self.input), '--output-dir', str(output)]
         if mode == 'append':
             args.extend(['--source-dir', str(source)])
-        parser = SimpleNamespace(parse=Mock(side_effect=lambda captions, **kw: captions))
+        parser = SimpleNamespace(parse=Mock(side_effect=lambda captions, **kw: [
+            None if caption in rejected_captions else caption for caption in captions
+        ]))
         with patch.object(metadata_script, 'PartialState', return_value=self.state), \
                 patch.object(metadata_script, 'CheckedParser', return_value=parser) as loader, \
                 patch.object(metadata_script, 'GraphLinearizer', return_value=SimpleNamespace(normalize=facts)), \
@@ -118,7 +133,8 @@ class KBBuildTests(unittest.TestCase):
         self.assert_pair(self.output, self.old_rows + [row(1, '2'), row(3, '0')])
         self.assertEqual({path.name: path.read_bytes() for path in self.source.iterdir()}, before)
         self.assertEqual({path.name for path in self.output.iterdir()},
-                         {METADATA_NAME, INDEX_NAME, 'kb_i2t_manifest.json'})
+                         {METADATA_NAME, INDEX_NAME, 'kb_i2t_manifest.json',
+                          Path(METADATA_NAME).with_suffix('.errors.log').name})
 
     def test_metadata_append_only_needs_source_metadata(self):
         (self.source / INDEX_NAME).unlink()
@@ -126,6 +142,40 @@ class KBBuildTests(unittest.TestCase):
         self.assertEqual(pq.read_table(self.output / METADATA_NAME).to_pylist(),
                          self.old_rows + [row(1, '2'), row(3, '0')])
         self.assertIsNone(pq.read_schema(self.output / METADATA_NAME).metadata)
+
+    def test_skipped_graphs_keep_metadata_and_index_aligned(self):
+        for mode, rejected, expected in [
+            ('append', ('2',), self.old_rows + [row(3, '0')]),
+            ('overwrite', ('2',), [row(1, '0'), row(3, '0'), row(3, '0')]),
+            ('append', ('0', '2'), self.old_rows),
+        ]:
+            with self.subTest(mode=mode, rejected=rejected), \
+                    self.assertLogs('script.shared.build_kb_i2t_metadata', level='WARNING'):
+                self.metadata(mode=mode, rejected_captions=rejected)
+            self.index(mode=mode)
+            self.assert_pair(self.output, expected)
+
+    def test_multiple_processes_write_one_complete_error_log(self):
+        log_path = self.root / 'shared.errors.log'
+        context = multiprocessing.get_context('spawn')
+        processes = [context.Process(target=write_shared_error_log, args=(str(log_path), rank))
+                     for rank in range(2)]
+        try:
+            for process in processes:
+                process.start()
+            for process in processes:
+                process.join(timeout=45)
+                self.assertEqual(process.exitcode, 0)
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+        records = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(len(records), 40)
+        self.assertEqual({(record['rank'], record['position']) for record in records},
+                         {(rank, position) for rank in range(2) for position in range(20)})
+        self.assertTrue(all(record['caption'] == 'caption lỗi ' * 200 for record in records))
 
     def test_in_place_append_and_repeated_runs_do_not_duplicate_or_load_models(self):
         self.metadata(output=self.source)
