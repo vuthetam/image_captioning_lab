@@ -113,13 +113,15 @@ def resolve_model_revision(manifest_path, source_manifest_path=None):
     return revision
 
 
-def filter_new_captions(df, cap_col, source_metadata_path):
+def filter_new_captions(df, cap_col, source_metadata_path=None):
     """Skip repeated image/caption records, preserving distinct images/captions."""
     columns = ['imgid', 'filepath', 'filename', 'caption']
-    with pq.ParquetFile(source_metadata_path) as parquet:
-        seen = {tuple(row[column] for column in columns)
-                for batch in parquet.iter_batches(columns=columns)
-                for row in batch.to_pylist()}
+    seen = set()
+    if source_metadata_path is not None:
+        with pq.ParquetFile(source_metadata_path) as parquet:
+            seen = {tuple(row[column] for column in columns)
+                    for batch in parquet.iter_batches(columns=columns)
+                    for row in batch.to_pylist()}
     keep = []
     for position, row in enumerate(df.to_dict('records')):
         key = (int(row['imgid']), str(row.get('filepath', '')),
@@ -147,8 +149,7 @@ def build_metadata(train_df_path, metadata_path, revision, device,
         raise ValueError(f'Missing training columns: {sorted(required - set(df.columns))}')
     if df.empty or any(not isinstance(s, str) or not s.strip() for s in df[cap_col]):
         raise ValueError('Training captions must be nonempty strings.')
-    if source_metadata_path is not None:
-        df = filter_new_captions(df, cap_col, source_metadata_path)
+    df = filter_new_captions(df, cap_col, source_metadata_path)
     df_shard = df.iloc[shard_index::num_shards].reset_index(drop=True)
     # A repeated append or an empty rank must not load the graph model.
     parser = CheckedParser(SCENE_GRAPH_MODEL, device, revision) if len(df_shard) else None

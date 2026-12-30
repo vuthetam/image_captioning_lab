@@ -146,7 +146,7 @@ class KBBuildTests(unittest.TestCase):
     def test_skipped_graphs_keep_metadata_and_index_aligned(self):
         for mode, rejected, expected in [
             ('append', ('2',), self.old_rows + [row(3, '0')]),
-            ('overwrite', ('2',), [row(1, '0'), row(3, '0'), row(3, '0')]),
+            ('overwrite', ('2',), [row(1, '0'), row(3, '0')]),
             ('append', ('0', '2'), self.old_rows),
         ]:
             with self.subTest(mode=mode, rejected=rejected), \
@@ -193,9 +193,25 @@ class KBBuildTests(unittest.TestCase):
 
     def test_overwrite_creates_or_replaces_without_retaining_old_records(self):
         for _ in range(2):
-            self.metadata(mode='overwrite')
-            self.index(mode='overwrite')
-            self.assert_pair(self.output, [row(1, '0'), row(1, '2'), row(3, '0'), row(3, '0')])
+            parser, _ = self.metadata(mode='overwrite')
+            self.assertEqual(parser.parse.call_args.args[0], ['0', '2', '0'])
+            encoder, _ = self.index(mode='overwrite')
+            self.assertEqual(encoder.captions, ['0', '2', '0'])
+            self.assert_pair(self.output, [row(1, '0'), row(1, '2'), row(3, '0')])
+
+    def test_input_deduplication_uses_image_and_caption_without_sentid(self):
+        original = dict(imgid=1, filepath='train', filename='a.jpg', raw='caption',
+                        tokens=['caption'], sentid=1)
+        frame = pd.DataFrame([
+            original,
+            dict(original, sentid=2),
+            dict(original, filename='b.jpg'),
+            dict(original, filepath='other'),
+            dict(original, imgid=2),
+            dict(original, raw='another caption'),
+        ])
+        filtered = metadata_script.filter_new_captions(frame, 'raw')
+        pd.testing.assert_frame_equal(filtered, frame.iloc[[0, 2, 3, 4, 5]].reset_index(drop=True))
 
     def test_overwrite_can_reencode_existing_metadata_with_another_encoder(self):
         self.metadata()
@@ -324,7 +340,7 @@ class KBBuildTests(unittest.TestCase):
                                                  num_processes=metadata_processes, is_main_process=rank == 0,
                                                  wait_for_everyone=lambda: None)
                     self.metadata(mode=mode)
-                selected = new_rows if mode == 'append' else input_rows
+                selected = new_rows if mode == 'append' else [self.old_rows[0], *new_rows]
                 suffix = [record for rank in range(metadata_processes)
                           for record in selected[rank::metadata_processes]]
                 expected_rows = self.old_rows + suffix if mode == 'append' else suffix
