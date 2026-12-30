@@ -171,7 +171,7 @@ class ExtendedFlopCounterTests(unittest.TestCase):
         self.assertIn("aten.topk", counter.get_unhandled_ops())
 
     def test_small_production_fusion_decoder_and_beam_search(self):
-        from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
+        from src.viccap.models import SemanticCueFusionCaptioner
         from src.shared.inference import beam_search
         from src.shared.vocabulary import Vocabulary
 

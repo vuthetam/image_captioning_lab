@@ -15,8 +15,8 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.shared.cues.dataset import RAGFeatureCaptionDataset, collate_cue_batch
 from src.shared.cues.encoder import CachedCLIPCueEncoder
-from src.semantic_cue_fusion.engine_rag import train_one_epoch
-from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
+from src.viccap.engine_rag import train_one_epoch
+from src.viccap.models import SemanticCueFusionCaptioner
 from src.shared.checkpoint import save_epoch_checkpoint
 from src.shared.config import (
     SEED,
@@ -43,6 +43,7 @@ def build_model_config(visual_feature_dim, cue_feature_dim, vocab):
         visual_feature_dim=visual_feature_dim,
         cue_feature_dim=cue_feature_dim, fusion_layers=CUE_FUSION_NLAYERS,
     )
+    # Keep the checkpoint identifier stable across the package rename to viccap.
     return {
         "pipeline": "semantic_cue_fusion", "seed": SEED, "model_kwargs": model_kwargs,
         "visual_encoder_model": VISUAL_ENCODER_MODEL_ID,
@@ -87,7 +88,7 @@ def main() -> None:
     )
     model, optimizer, scheduler = accelerator.prepare(model, optimizer, lr_schedule)
     accelerator.print(
-        f"Semantic Cue Fusion; run mode={RUN_MODE}; context={FUSION_CONTEXT_TYPE}; "
+        f"ViCCap; run mode={RUN_MODE}; context={FUSION_CONTEXT_TYPE}; "
         f"cue types={','.join(FUSION_CUE_TYPES) if FUSION_CONTEXT_TYPE != 'captions' else 'n/a'}; "
         f"sort={TEXT_RAG_CAPTION_SORT_BY}; top-k={CONTEXT_TOP_K}; "
         f"batch/GPU={BATCH_SIZE}; global batch={BATCH_SIZE * accelerator.num_processes}; "
@@ -141,7 +142,7 @@ def main() -> None:
             )
         accelerator.wait_for_everyone()
     training_log.finish()
-    accelerator.print("TRAINING COMPLETE Semantic Cue Fusion!")
+    accelerator.print("TRAINING COMPLETE ViCCap!")
     accelerator.wait_for_everyone()
     sys.stdout.flush()
 

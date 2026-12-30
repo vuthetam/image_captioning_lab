@@ -21,8 +21,8 @@ from torch import nn
 from torchvision import transforms
 from transformers import CLIPVisionConfig, CLIPVisionModel
 
-from script.semantic_cue_fusion import generate_captions_online as script
-from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
+from script.viccap import generate_captions_online as script
+from src.viccap.models import SemanticCueFusionCaptioner
 from src.shared.cues.dataset import CUE_COLUMNS, load_rag_cue_lookup, load_rag_context_lookup, select_contexts
 from src.shared.cues.encoder import CachedCLIPCueEncoder
 from src.shared.encoder import create_clip_transform

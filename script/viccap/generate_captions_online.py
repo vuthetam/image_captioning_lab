@@ -16,10 +16,10 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.semantic_cue_fusion.inference_online import (
+from src.viccap.inference_online import (
     OnlineImageTransform, generate_captions_online,
 )
-from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
+from src.viccap.models import SemanticCueFusionCaptioner
 from src.shared.blip_itm import BlipITMScorer
 from src.shared.checkpoint import load_checkpoint
 from src.shared.config import (
@@ -114,7 +114,7 @@ def main(argv=None):
                         pin_memory=accelerator.device.type == "cuda")
     loader = accelerator.prepare(loader)
     accelerator.print(
-        f"Semantic Cue Fusion online; seed={SEED}; epoch={epoch}; images={len(test_df)}; "
+        f"ViCCap online; seed={SEED}; epoch={epoch}; images={len(test_df)}; "
         f"context={FUSION_CONTEXT_TYPE}; sort={TEXT_RAG_CAPTION_SORT_BY}; "
         f"cue columns={','.join(FUSION_CUE_COLUMNS) if FUSION_CONTEXT_TYPE != 'captions' else 'n/a'}; "
         f"candidates={RETRIEVAL_TOP_N}; top K={CONTEXT_TOP_K}; use_cache={args.use_cache}"
@@ -142,7 +142,7 @@ def main(argv=None):
         save_inference_log(
             args.log_path,
             metadata={
-                "pipeline": "semantic_cue_fusion_online", "run_mode": RUN_MODE, "seed": SEED,
+                "pipeline": "viccap_online", "run_mode": RUN_MODE, "seed": SEED,
                 "checkpoint_path": str(BEST_CHECKPOINT_PATH), "checkpoint_epoch": epoch,
                 "test_df_path": str(INFERENCE_DF_PATH), "images_dir": str(IMAGES_DIR), "vocab_path": str(VOCAB_PATH),
                 "predictions_path": str(PREDICTIONS_PATH), "visual_encoder_model": VISUAL_ENCODER_MODEL_ID,

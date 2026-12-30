@@ -37,7 +37,7 @@ def train_one_epoch(
     model.train()
     total_loss, total_tokens = 0.0, 0
     iterator = tqdm(dataloader, disable=not (show_progress and accelerator.is_local_main_process),
-                    leave=False, desc="Training Semantic Cue Fusion", miniters=5)
+                    leave=False, desc="Training ViCCap", miniters=5)
     for batch in iterator:
         optimizer.zero_grad(set_to_none=True)
         with accelerator.autocast():

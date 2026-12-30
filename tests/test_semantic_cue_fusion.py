@@ -21,7 +21,7 @@ from src.shared.cues.dataset import (
 )
 from src.shared.cues.encoder import CachedCLIPCueEncoder
 from src.shared.cues.fusion import SemanticCueFusionEncoder
-from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
+from src.viccap.models import SemanticCueFusionCaptioner
 from src.shared.vocabulary import Vocabulary
 from src.shared.inference import beam_search
 from src.shared.utils import setup_reproducibility
@@ -401,8 +401,8 @@ class FusionTests(unittest.TestCase):
 
 class SemanticCueFusionScriptTests(unittest.TestCase):
     def test_train_and_generate_each_use_one_batch_with_zero_workers(self):
-        train = importlib.import_module("script.semantic_cue_fusion.train_save_epochs")
-        generate = importlib.import_module("script.semantic_cue_fusion.generate_captions")
+        train = importlib.import_module("script.viccap.train_save_epochs")
+        generate = importlib.import_module("script.viccap.generate_captions")
         accelerator = Accelerator(cpu=True)
         text_model, tokenizer = tiny_clip(), TinyTokenizer()
         initial_text = copy.deepcopy(text_model.state_dict())
@@ -449,7 +449,7 @@ class SemanticCueFusionScriptTests(unittest.TestCase):
                 FUSION_CONTEXT_TYPE="cues",
                 FUSION_CUE_TYPES=("objects", "attributes", "triplets"),
                 FUSION_CUE_COLUMNS=("object_texts", "attribute_texts", "triplet_texts"),
-                VOCAB_PATH=vocab_path, RUN_MODE="semantic_cue_fusion_test",
+                VOCAB_PATH=vocab_path, RUN_MODE="viccap_test",
             )
             with patch("src.shared.cues.encoder.AutoTokenizer.from_pretrained", return_value=tokenizer), \
                  patch("src.shared.cues.encoder.CLIPTextModelWithProjection.from_pretrained", return_value=text_model), \

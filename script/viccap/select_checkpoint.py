@@ -12,9 +12,9 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.shared.cues.dataset import RAGFeatureDataset, collate_cue_batch
 from src.shared.cues.encoder import CachedCLIPCueEncoder
-from src.semantic_cue_fusion.inference_rag import generate_captions
-from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
-from script.semantic_cue_fusion.train_save_epochs import build_model_config
+from src.viccap.inference_rag import generate_captions
+from src.viccap.models import SemanticCueFusionCaptioner
+from script.viccap.train_save_epochs import build_model_config
 from src.shared.checkpoint_selection import ValidationCider, load_epoch_weights, select_best_checkpoint
 from src.shared.config import (
     SEED,

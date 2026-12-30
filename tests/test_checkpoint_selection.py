@@ -91,17 +91,17 @@ class CheckpointSelectionTests(unittest.TestCase):
 
     def test_one_batch_train_select_and_existing_generate(self):
         model_names = {
-            "semantic_cue_fusion": "SemanticCueFusionCaptioner",
+            "viccap": "SemanticCueFusionCaptioner",
         }
         all_cue_types = ("objects", "attributes", "triplets")
         cue_column_by_type = {"objects": "object_texts", "attributes": "attribute_texts", "triplets": "triplet_texts"}
         cases = [(pipeline, "cues", all_cue_types) for pipeline in model_names]
-        cases.extend([("semantic_cue_fusion", "captions", ("objects",)),
-                      ("semantic_cue_fusion", "cues", ("objects", "triplets")),
-                      ("semantic_cue_fusion", "cues", ("triplets",)),
-                      ("semantic_cue_fusion", "cues", ("attributes",)),
-                      ("semantic_cue_fusion", "cues,captions", all_cue_types),
-                      ("semantic_cue_fusion", "cues,captions", ("triplets",))])
+        cases.extend([("viccap", "captions", ("objects",)),
+                      ("viccap", "cues", ("objects", "triplets")),
+                      ("viccap", "cues", ("triplets",)),
+                      ("viccap", "cues", ("attributes",)),
+                      ("viccap", "cues,captions", all_cue_types),
+                      ("viccap", "cues,captions", ("triplets",))])
         for pipeline, context_type, cue_types in cases:
             with self.subTest(pipeline=pipeline, context_type=context_type, cue_types=cue_types), \
                     tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
@@ -133,7 +133,7 @@ class CheckpointSelectionTests(unittest.TestCase):
                     VISUAL_ENCODER_MODEL_ID="test/clip", TEXT_RAG_CAPTION_SORT_BY="itm", CONTEXT_TOP_K=1,
                     VOCAB_PATH=vocab_path,
                 )
-                if pipeline == "semantic_cue_fusion":
+                if pipeline == "viccap":
                     common["FUSION_CONTEXT_TYPE"] = context_type
                     common["FUSION_CUE_TYPES"] = cue_types
                     common["FUSION_CUE_COLUMNS"] = tuple(cue_column_by_type[cue_type] for cue_type in cue_types)
@@ -164,7 +164,7 @@ class CheckpointSelectionTests(unittest.TestCase):
                 checkpoint = torch.load(path, weights_only=True)
                 self.assertEqual(checkpoint["seed"], 42)
                 self.assertEqual(checkpoint["vocab_state"], vocab.to_state())
-                if pipeline == "semantic_cue_fusion":
+                if pipeline == "viccap":
                     self.assertEqual(checkpoint["model_config"]["fusion_context_type"], context_type)
                     expected_cue_types = list(cue_types) if context_type != "captions" else None
                     self.assertEqual(checkpoint["model_config"]["fusion_cue_types"], expected_cue_types)
@@ -217,7 +217,7 @@ class CheckpointSelectionTests(unittest.TestCase):
                 report = json.loads((training["RUN_CHECKPOINT_DIR"] / "checkpoint_scores.json").read_text())
                 self.assertEqual(report["best_epoch"], 2)
                 self.assertEqual([row["CIDEr"] for row in report["epochs"]], [.7, .9])
-                if pipeline == "semantic_cue_fusion":
+                if pipeline == "viccap":
                     self.assertEqual(report["fusion_context_type"], context_type)
                     self.assertEqual(report["fusion_cue_types"], expected_cue_types)
                     wrong_config = dict(checkpoint["model_config"], fusion_context_type="captions" if context_type == "cues" else "cues")
@@ -255,7 +255,7 @@ class CheckpointSelectionTests(unittest.TestCase):
                 self.assertEqual(inference_log["seed"], 42)
                 self.assertEqual(inference_log["generation_config"]["beam_size"], 2)
                 self.assertEqual(inference_log["generation_config"]["num_workers"], 0)
-                if pipeline == "semantic_cue_fusion":
+                if pipeline == "viccap":
                     self.assertEqual(inference_log["generation_config"]["fusion_context_type"], context_type)
                     self.assertEqual(inference_log["generation_config"]["fusion_cue_types"], expected_cue_types)
                 self.assertEqual(inference_log["cache_policy"], "lazy_cpu_per_process_initially_empty")

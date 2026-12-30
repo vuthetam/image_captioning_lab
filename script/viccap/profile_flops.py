@@ -1,4 +1,4 @@
-"""Profile online Semantic Cue Fusion FLOPs and serialized per-image latency."""
+"""Profile online ViCCap FLOPs and serialized per-image latency."""
 
 import argparse
 from functools import partial
@@ -23,7 +23,7 @@ import torch
 from torch import nn
 from tqdm.auto import tqdm
 
-from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
+from src.viccap.models import SemanticCueFusionCaptioner
 from src.shared import config
 from src.shared.blip_itm import BlipITMScorer
 from src.shared.checkpoint import load_checkpoint
@@ -324,7 +324,7 @@ def main(argv=None):
         except importlib.metadata.PackageNotFoundError:
             versions[package] = None
     report = {
-        "status": "running", "pipeline": "semantic_cue_fusion", "run_mode": config.RUN_MODE,
+        "status": "running", "pipeline": "viccap", "run_mode": config.RUN_MODE,
         "seed": config.SEED, "checkpoint": str(config.BEST_CHECKPOINT_PATH), "checkpoint_epoch": epoch,
         "model_config": model_config, "inference_df": str(config.INFERENCE_DF_PATH),
         "images_dir": str(config.IMAGES_DIR), "vocab_path": str(config.VOCAB_PATH),

@@ -21,7 +21,7 @@ def generate_captions(
     base_model = accelerator.unwrap_model(model)
     captions = {}
     iterator = tqdm(dataloader, disable=not (show_progress and accelerator.is_local_main_process),
-                    leave=False, desc="Generating Semantic Cue Fusion")
+                    leave=False, desc="Generating ViCCap")
     for visual_inputs, cues, image_ids in iterator:
         visual_inputs = visual_inputs.to(accelerator.device)
         image_ids = image_ids.to(accelerator.device)

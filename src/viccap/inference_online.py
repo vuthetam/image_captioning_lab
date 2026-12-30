@@ -1,4 +1,4 @@
-"""Online image encoding, COCO KB retrieval and Semantic Cue Fusion decoding."""
+"""Online image encoding, COCO KB retrieval and ViCCap decoding."""
 
 import torch
 from tqdm.auto import tqdm
@@ -30,7 +30,7 @@ def generate_captions_online(model, dataloader, vocab, visual_encoder, retrieval
     retrieval_encoder.eval()
     base_model = accelerator.unwrap_model(model)
     captions = {}
-    iterator = tqdm(dataloader, desc="Generating online Semantic Cue Fusion", leave=False, miniters=5, mininterval=0,
+    iterator = tqdm(dataloader, desc="Generating online ViCCap", leave=False, miniters=5, mininterval=0,
                     disable=not (show_progress and accelerator.is_local_main_process))
     for image_inputs, image_ids in iterator:
         visual_pixels = image_inputs["visual_pixels"].to(accelerator.device)

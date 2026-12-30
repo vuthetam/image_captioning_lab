@@ -17,8 +17,8 @@ import torch
 from torch import nn
 from torchvision import transforms
 
-from script.semantic_cue_fusion import profile_flops as script
-from src.semantic_cue_fusion.models import SemanticCueFusionCaptioner
+from script.viccap import profile_flops as script
+from src.viccap.models import SemanticCueFusionCaptioner
 from src.shared.cues.dataset import CUE_COLUMNS, select_contexts
 from src.shared.inference import beam_search
 from src.shared.retrieval import OnlineCaptionRetriever

@@ -124,7 +124,7 @@ Với cấu trúc thư mục theo retrieval model ở các ví dụ trên, chọ
 
 ```dotenv
 KB_NAME=kb_v2
-RUN_MODE=semantic_cue_fusion_kb_v2
+RUN_MODE=viccap_kb_v2
 ```
 
 Config sẽ chọn:
@@ -148,7 +148,7 @@ Chạy retrieval và ITM scoring để tạo context từ kho đã chọn, sau �
 ```bash
 python script/shared/retrieve_i2t_kb.py
 accelerate launch script/shared/score_i2t_kb.py
-accelerate launch script/semantic_cue_fusion/train_save_epochs.py
+accelerate launch script/viccap/train_save_epochs.py
 ```
 
 Train và inference offline đọc context đã lưu; inference online đọc trực tiếp KB. Không cần truyền thư mục kho nguồn/đích của bước xây kho vào lệnh train.
