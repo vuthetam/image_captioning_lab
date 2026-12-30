@@ -1,4 +1,5 @@
-"""Build a caption FAISS index from existing I2T metadata in stored row order."""
+"""Build or extend a caption FAISS index in metadata row order."""
+import argparse
 from pathlib import Path
 import sys
 
@@ -19,6 +20,22 @@ from src.shared.config import (
     KB_I2T_INDEX_BATCH_SIZE,
 )
 from src.shared.openclip_encoder import load_openclip_retrieval_components
+
+
+def parse_build_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--mode', choices=('overwrite', 'append'), default='overwrite',
+                        help='Build from scratch (default), or retain the source index and add new vectors.')
+    parser.add_argument('--source-dir', type=Path, help='Existing KB directory; required for append.')
+    parser.add_argument('--metadata-dir', type=Path,
+                        help='Directory containing input metadata; the index is saved here too '
+                             '(default: KB_NAME and configured paths).')
+    args = parser.parse_args(argv)
+    if args.mode == 'append' and args.source_dir is None:
+        parser.error('--source-dir is required with --mode append.')
+    if args.mode == 'overwrite' and args.source_dir is not None:
+        parser.error('--source-dir is only used with --mode append.')
+    return args
 
 
 def iter_caption_batches(parquet, start, stop):
@@ -49,7 +66,8 @@ def iter_caption_batches(parquet, start, stop):
             break
 
 
-def build_caption_index(metadata_path, index_path, device, shard_index=0, num_shards=1):
+def build_caption_index(metadata_path, index_path, device, shard_index=0, num_shards=1,
+                        start_row=0):
     """Encode a disjoint row range; rank-order concatenation restores metadata order."""
     if num_shards < 1 or not 0 <= shard_index < num_shards:
         raise ValueError('Invalid caption shard index or count.')
@@ -59,8 +77,11 @@ def build_caption_index(metadata_path, index_path, device, shard_index=0, num_sh
         num_rows = parquet.metadata.num_rows
         if num_rows == 0:
             raise ValueError('Caption metadata must not be empty.')
-        start = num_rows * shard_index // num_shards
-        stop = num_rows * (shard_index + 1) // num_shards
+        if not 0 <= start_row <= num_rows:
+            raise ValueError('start_row must be within the metadata row range.')
+        remaining = num_rows - start_row
+        start = start_row + remaining * shard_index // num_shards
+        stop = start_row + remaining * (shard_index + 1) // num_shards
         model, _, tokenizer = load_openclip_retrieval_components(
             RETRIEVAL_OPENCLIP_MODEL_ID, device=device,
         )
@@ -74,6 +95,8 @@ def build_caption_index(metadata_path, index_path, device, shard_index=0, num_sh
                     features = torch.nn.functional.normalize(features, dim=-1)
                 if tuple(features.shape) != (batch.num_rows, index.d):
                     raise ValueError('Caption embedding shape differs from the input batch.')
+                if not torch.isfinite(features).all():
+                    raise ValueError('Caption embeddings must be finite.')
                 index.add(features.cpu().numpy())
                 progress.update(batch.num_rows)
         if index.ntotal != stop - start:
@@ -108,33 +131,59 @@ def merge_index_shards(index_path, num_shards, expected_rows):
     return pending
 
 
-def main():
+def main(argv=None):
+    args = parse_build_args(argv)
+    metadata_path = (args.metadata_dir / I2T_KB_METADATA_PATH.name
+                     if args.metadata_dir is not None else I2T_KB_METADATA_PATH)
+    index_path = (args.metadata_dir / I2T_KB_FAISS_INDEX_PATH.name
+                  if args.metadata_dir is not None else I2T_KB_FAISS_INDEX_PATH)
     state = PartialState()
-    if not I2T_KB_METADATA_PATH.is_file():
+    if not metadata_path.is_file():
         raise FileNotFoundError(
-            f'Metadata not found: {I2T_KB_METADATA_PATH}. '
+            f'Metadata not found: {metadata_path}. '
             'Run build_kb_i2t_metadata.py first or copy existing metadata to this path.'
         )
+    with pq.ParquetFile(metadata_path) as parquet:
+        num_rows = parquet.metadata.num_rows
+    base_index, start_row = None, 0
+    if args.mode == 'append':
+        base_index = faiss.read_index(str(args.source_dir / I2T_KB_FAISS_INDEX_PATH.name))
+        if not isinstance(base_index, faiss.IndexFlatIP):
+            raise ValueError('Append requires a source IndexFlatIP.')
+        start_row = base_index.ntotal
+        if start_row > num_rows:
+            raise ValueError('Source index has more vectors than metadata rows.')
     if state.is_main_process:
-        I2T_KB_FAISS_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+        index_path.parent.mkdir(parents=True, exist_ok=True)
     state.wait_for_everyone()
     if state.is_main_process:
         print(f'[rank {state.process_index}] CLIP={RETRIEVAL_OPENCLIP_MODEL_ID}; '
               f'device={state.device}; batch size={KB_I2T_INDEX_BATCH_SIZE}')
-    pending = build_caption_index(
-        I2T_KB_METADATA_PATH, I2T_KB_FAISS_INDEX_PATH, str(state.device),
-        shard_index=state.process_index, num_shards=state.num_processes,
-    )
+    pending = index_path.with_suffix('.tmp.faiss')
+    if start_row < num_rows:
+        pending = build_caption_index(
+            metadata_path, index_path, str(state.device), start_row=start_row,
+            shard_index=state.process_index, num_shards=state.num_processes,
+        )
+    elif base_index is None:
+        raise ValueError('Caption metadata must not be empty.')
     state.wait_for_everyone()
     if state.is_main_process:
-        if state.num_processes > 1:
-            with pq.ParquetFile(I2T_KB_METADATA_PATH) as parquet:
-                expected_rows = parquet.metadata.num_rows
+        if start_row < num_rows and state.num_processes > 1:
             pending = merge_index_shards(
-                I2T_KB_FAISS_INDEX_PATH, state.num_processes, expected_rows,
+                index_path, state.num_processes, num_rows - start_row,
             )
-        pending.replace(I2T_KB_FAISS_INDEX_PATH)
-        print(f'Saved caption index: {I2T_KB_FAISS_INDEX_PATH}')
+        if base_index is not None:
+            if start_row < num_rows:
+                added = faiss.read_index(str(pending))
+                if added.d != base_index.d:
+                    raise ValueError('Source index dimension differs from the retrieval encoder.')
+                base_index.merge_from(added)
+            if base_index.ntotal != num_rows:
+                raise ValueError('Final index and metadata row counts differ.')
+            faiss.write_index(base_index, str(pending))
+        pending.replace(index_path)
+        print(f'Saved caption index ({args.mode}): {index_path}; retained={start_row}; added={num_rows - start_row}')
     state.wait_for_everyone()
 
 if __name__ == '__main__':

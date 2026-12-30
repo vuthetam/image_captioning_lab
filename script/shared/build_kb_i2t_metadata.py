@@ -1,4 +1,5 @@
-"""Build train-only caption metadata with FACTUAL graphs and SimpleNLG phrases."""
+"""Build or extend caption metadata with FACTUAL graphs and SimpleNLG phrases."""
+import argparse
 import json
 from pathlib import Path
 import sys
@@ -26,6 +27,23 @@ from src.shared.knowledge_graph import CheckedParser, GraphLinearizer
 PARSING_OPTIONS = dict(beam_size=2, max_input_len=128, max_output_len=256)
 
 
+def parse_build_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--mode', choices=('overwrite', 'append'), default='overwrite',
+                        help='Build from scratch (default), or retain source metadata and add new records.')
+    parser.add_argument('--source-dir', type=Path, help='Existing KB directory; required for append.')
+    parser.add_argument('--output-dir', type=Path,
+                        help='Output metadata directory (default: KB_NAME and configured paths).')
+    parser.add_argument('--input-path', type=Path, default=TRAIN_DF_PATH,
+                        help='Parquet captions to process (default: TRAIN_DF_PATH).')
+    args = parser.parse_args(argv)
+    if args.mode == 'append' and args.source_dir is None:
+        parser.error('--source-dir is required with --mode append.')
+    if args.mode == 'overwrite' and args.source_dir is not None:
+        parser.error('--source-dir is only used with --mode append.')
+    return args
+
+
 def metadata_schema():
     strings = pa.list_(pa.string())
     attribute = pa.struct([('object', pa.string()), ('attribute', pa.string())])
@@ -40,12 +58,15 @@ def metadata_schema():
     ])
 
 
-def resolve_model_revision(manifest_path):
+def resolve_model_revision(manifest_path, source_manifest_path=None):
     """Reuse the recorded model commit across builds, or pin current HEAD."""
     manifest_path = Path(manifest_path)
     revision = None
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    previous_path = Path(source_manifest_path) if source_manifest_path is not None else manifest_path
+    if previous_path.is_file():
+        manifest = json.loads(previous_path.read_text(encoding='utf-8'))
+        if source_manifest_path is not None and manifest.get('model') != SCENE_GRAPH_MODEL:
+            raise ValueError('Source KB scene graph model differs from SCENE_GRAPH_MODEL.')
         if manifest.get('model') == SCENE_GRAPH_MODEL:
             revision = manifest.get('revision')
     if not revision:
@@ -58,13 +79,33 @@ def resolve_model_revision(manifest_path):
     return revision
 
 
+def filter_new_captions(df, cap_col, source_metadata_path):
+    """Skip repeated image/caption records, preserving distinct images/captions."""
+    columns = ['imgid', 'filepath', 'filename', 'caption']
+    with pq.ParquetFile(source_metadata_path) as parquet:
+        seen = {tuple(row[column] for column in columns)
+                for batch in parquet.iter_batches(columns=columns)
+                for row in batch.to_pylist()}
+    keep = []
+    for position, row in enumerate(df.to_dict('records')):
+        key = (int(row['imgid']), str(row.get('filepath', '')),
+               str(row.get('filename', '')), row[cap_col])
+        if key not in seen:
+            seen.add(key)
+            keep.append(position)
+    return df.iloc[keep].reset_index(drop=True)
+
+
 def build_metadata(train_df_path, metadata_path, revision, device,
-                   shard_index=0, num_shards=1, batch_size=256):
+                   shard_index=0, num_shards=1, batch_size=256,
+                   source_metadata_path=None):
     """Extract and linearize captions for one data shard, streaming to a Parquet file.
 
     When num_shards > 1 (multi-GPU), each rank writes its own temporary shard file
     which is later merged by merge_shards() on rank 0.
     """
+    if num_shards < 1 or not 0 <= shard_index < num_shards or batch_size < 1:
+        raise ValueError('Invalid shard settings or batch size.')
     df = pd.read_parquet(train_df_path).reset_index(drop=True)
     cap_col = 'caption' if 'caption' in df else 'raw'
     required = {'imgid', 'tokens', cap_col}
@@ -72,9 +113,12 @@ def build_metadata(train_df_path, metadata_path, revision, device,
         raise ValueError(f'Missing training columns: {sorted(required - set(df.columns))}')
     if df.empty or any(not isinstance(s, str) or not s.strip() for s in df[cap_col]):
         raise ValueError('Training captions must be nonempty strings.')
+    if source_metadata_path is not None:
+        df = filter_new_captions(df, cap_col, source_metadata_path)
     df_shard = df.iloc[shard_index::num_shards].reset_index(drop=True)
-    parser = CheckedParser(SCENE_GRAPH_MODEL, device, revision)
-    linearizer = GraphLinearizer()
+    # A repeated append or an empty rank must not load the graph model.
+    parser = CheckedParser(SCENE_GRAPH_MODEL, device, revision) if len(df_shard) else None
+    linearizer = GraphLinearizer() if len(df_shard) else None
     schema = metadata_schema()
     suffix = f'.shard{shard_index}.tmp.parquet' if num_shards > 1 else '.tmp.parquet'
     pending = metadata_path.with_suffix(suffix)
@@ -112,46 +156,66 @@ def build_metadata(train_df_path, metadata_path, revision, device,
     return pending
 
 
-def merge_shards(num_shards, metadata_path, output_path):
-    """Concatenate rank shards into output_path, then remove the shards."""
-    shard_paths = [
+def merge_shards(num_shards, metadata_path, output_path, source_metadata_path=None):
+    """Stream the unchanged old prefix, then rank shards, into one new file."""
+    shard_paths = ([metadata_path.with_suffix('.tmp.parquet')] if num_shards == 1 else [
         metadata_path.with_suffix(f'.shard{i}.tmp.parquet') for i in range(num_shards)
-    ]
-    tables = [pq.read_table(p) for p in shard_paths]
-    merged = pa.concat_tables(tables)
-    pq.write_table(merged, output_path)
+    ])
+    paths = ([source_metadata_path] if source_metadata_path is not None else []) + shard_paths
+    schema = metadata_schema()
+    try:
+        with pq.ParquetWriter(output_path, schema) as writer:
+            for path in paths:
+                with pq.ParquetFile(path) as parquet:
+                    for batch in parquet.iter_batches(batch_size=1024):
+                        writer.write_table(pa.Table.from_batches([batch]).cast(schema))
+    except BaseException:
+        output_path.unlink(missing_ok=True)
+        raise
     for p in shard_paths:
         p.unlink(missing_ok=True)
 
 
-def main():
+def main(argv=None):
+    args = parse_build_args(argv)
+    metadata_path = (args.output_dir / I2T_KB_METADATA_PATH.name
+                     if args.output_dir is not None else I2T_KB_METADATA_PATH)
+    manifest_path = (args.output_dir / I2T_KB_MANIFEST_PATH.name
+                     if args.output_dir is not None else I2T_KB_MANIFEST_PATH)
+    source_meta_path = args.source_dir / I2T_KB_METADATA_PATH.name if args.mode == 'append' else None
+    source_manifest_path = args.source_dir / manifest_path.name if args.mode == 'append' else None
     state = PartialState()
     device = str(state.device)
 
-    I2T_KB_METADATA_PATH.parent.mkdir(parents=True, exist_ok=True)
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Only rank 0 resolves (and writes) the manifest to avoid race conditions.
     if state.is_main_process:
-        revision = resolve_model_revision(I2T_KB_MANIFEST_PATH)
+        revision = resolve_model_revision(
+            manifest_path=manifest_path,
+            source_manifest_path=source_manifest_path,
+        )
     state.wait_for_everyone()
-    revision = json.loads(I2T_KB_MANIFEST_PATH.read_text(encoding='utf-8'))['revision']
+    revision = json.loads(manifest_path.read_text(encoding='utf-8'))['revision']
 
     print(f'[rank {state.process_index}] FACTUAL={SCENE_GRAPH_MODEL}@{revision}; device={device}')
 
     build_metadata(
-        TRAIN_DF_PATH, I2T_KB_METADATA_PATH, revision, device,
+        args.input_path, metadata_path, revision, device,
         shard_index=state.process_index, num_shards=state.num_processes,
+        source_metadata_path=source_meta_path,
     )
 
     state.wait_for_everyone()
 
     if state.is_main_process:
-        pending_meta = I2T_KB_METADATA_PATH.with_suffix('.tmp.parquet')
-        if state.num_processes > 1:
-            merge_shards(state.num_processes, I2T_KB_METADATA_PATH, pending_meta)
-
-        pending_meta.replace(I2T_KB_METADATA_PATH)
-        print(f'Saved metadata: {I2T_KB_METADATA_PATH}')
+        pending_meta = metadata_path.with_suffix('.merged.tmp.parquet')
+        merge_shards(state.num_processes, metadata_path, pending_meta,
+                     source_metadata_path=source_meta_path)
+        pending_meta.replace(metadata_path)
+        print(f'Saved metadata ({args.mode}): {metadata_path}; run build_kb_i2t_index.py next.')
+    state.wait_for_everyone()
 
 
 if __name__ == '__main__':
