@@ -20,7 +20,7 @@ from src.viccap.models import SemanticCueFusionCaptioner
 from src.shared.checkpoint import load_checkpoint
 from src.shared.inference_log import InferenceTimer, save_inference_log
 from src.shared.config import (
-    SEED,
+    SEED, KB_NAME,
     BATCH_SIZE, BEAM_SIZE, BEST_CHECKPOINT_PATH, DMODEL, DROPOUT, CUE_FUSION_NLAYERS,
     CUE_TEXT_BATCH_SIZE, FUSION_CONTEXT_TYPE, FUSION_CUE_COLUMNS, FUSION_CUE_TYPES,
     MAX_LENGTH, NHEADS, NLAYERS, NUM_WORKERS, PREDICTIONS_PATH,
@@ -65,7 +65,7 @@ def main() -> None:
     if FUSION_CONTEXT_TYPE != "captions" and saved_cue_types is not None and saved_cue_types != list(FUSION_CUE_TYPES):
         raise ValueError("FUSION_CUE_TYPES differs from the checkpoint's training configuration.")
     accelerator.print(
-        f"ViCCap; run mode={RUN_MODE}; epoch={epoch}; CLIP Text={VISUAL_ENCODER_MODEL_ID}; "
+        f"ViCCap; run mode={RUN_MODE}; epoch={epoch}; KB={KB_NAME}; CLIP Text={VISUAL_ENCODER_MODEL_ID}; "
         f"context={FUSION_CONTEXT_TYPE}; "
         f"cue types={','.join(FUSION_CUE_TYPES) if FUSION_CONTEXT_TYPE != 'captions' else 'n/a'}; "
         f"sort={TEXT_RAG_CAPTION_SORT_BY}; top K captions={CONTEXT_TOP_K}; "
@@ -94,7 +94,7 @@ def main() -> None:
         save_inference_log(
             ROOT_DIR / "inference_log.json",
             metadata={
-                "pipeline": "viccap", "run_mode": RUN_MODE, "seed": SEED,
+                "pipeline": "viccap", "run_mode": RUN_MODE, "seed": SEED, "kb_name": KB_NAME,
                 "checkpoint_path": str(BEST_CHECKPOINT_PATH), "checkpoint_epoch": epoch,
                 "test_df_path": str(TEST_DF_PATH), "visual_features_path": str(TEST_VISUAL_FEATURES_PATH),
                 "rag_contexts_path": str(TEST_I2T_PATH), "vocab_path": str(VOCAB_PATH),

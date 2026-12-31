@@ -24,7 +24,7 @@ from src.shared.blip_itm import BlipITMScorer
 from src.shared.checkpoint import load_checkpoint
 from src.shared.config import (
     BATCH_SIZE, BEAM_SIZE, BEST_CHECKPOINT_PATH, BLIP_ITM_IMAGE_BATCH_SIZE, BLIP_ITM_MODEL_ID,
-    CUE_FUSION_NLAYERS, CUE_TEXT_BATCH_SIZE, DMODEL, DROPOUT,
+    KB_NAME, CUE_FUSION_NLAYERS, CUE_TEXT_BATCH_SIZE, DMODEL, DROPOUT,
     FUSION_CONTEXT_TYPE, FUSION_CUE_COLUMNS, FUSION_CUE_TYPES,
     I2T_KB_FAISS_INDEX_PATH, I2T_KB_METADATA_PATH, RETRIEVAL_TOP_N,
     IMAGES_DIR, INFERENCE_DF_PATH, MAX_LENGTH,
@@ -114,7 +114,7 @@ def main(argv=None):
                         pin_memory=accelerator.device.type == "cuda")
     loader = accelerator.prepare(loader)
     accelerator.print(
-        f"ViCCap online; seed={SEED}; epoch={epoch}; images={len(test_df)}; "
+        f"ViCCap online; seed={SEED}; epoch={epoch}; KB={KB_NAME}; images={len(test_df)}; "
         f"context={FUSION_CONTEXT_TYPE}; sort={TEXT_RAG_CAPTION_SORT_BY}; "
         f"cue columns={','.join(FUSION_CUE_COLUMNS) if FUSION_CONTEXT_TYPE != 'captions' else 'n/a'}; "
         f"candidates={RETRIEVAL_TOP_N}; top K={CONTEXT_TOP_K}; use_cache={args.use_cache}"
@@ -142,7 +142,7 @@ def main(argv=None):
         save_inference_log(
             args.log_path,
             metadata={
-                "pipeline": "viccap_online", "run_mode": RUN_MODE, "seed": SEED,
+                "pipeline": "viccap_online", "run_mode": RUN_MODE, "seed": SEED, "kb_name": KB_NAME,
                 "checkpoint_path": str(BEST_CHECKPOINT_PATH), "checkpoint_epoch": epoch,
                 "test_df_path": str(INFERENCE_DF_PATH), "images_dir": str(IMAGES_DIR), "vocab_path": str(VOCAB_PATH),
                 "predictions_path": str(PREDICTIONS_PATH), "visual_encoder_model": VISUAL_ENCODER_MODEL_ID,

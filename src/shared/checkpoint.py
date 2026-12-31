@@ -13,9 +13,10 @@ def save_epoch_checkpoint(path: str | Path, model, epoch: int, train_loss: float
         "train_loss": float(train_loss),
         "model_state_dict": accelerator.get_state_dict(model),
         "model_config": model_config,
-        "vocab_state": vocab.to_state(),
         "seed": int(seed),
     }
+    if vocab is not None:
+        checkpoint["vocab_state"] = vocab.to_state()
     torch.save(checkpoint, path)
     return path
 

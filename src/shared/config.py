@@ -34,6 +34,7 @@ safe_mkdir(ARTIFACTS_DIR)
 VISUAL_ENCODER_MODEL_ID = os.getenv("VISUAL_ENCODER_MODEL_ID", "openai/clip-vit-base-patch32")
 RETRIEVAL_OPENCLIP_MODEL_ID = os.getenv("RETRIEVAL_OPENCLIP_MODEL_ID", "hf-hub:apple/DFN5B-CLIP-ViT-H-14")
 BLIP_ITM_MODEL_ID = os.getenv("BLIP_ITM_MODEL_ID", "Salesforce/blip-itm-base-coco")
+GPT2_MODEL_ID = os.getenv("GPT2_MODEL_ID", "openai-community/gpt2")
 
 # Model-specific folder names for features and retrieval artifacts.
 VISUAL_SAFE_NAME = VISUAL_ENCODER_MODEL_ID.replace("/", "-")

@@ -17,7 +17,7 @@ from src.viccap.models import SemanticCueFusionCaptioner
 from script.viccap.train_save_epochs import build_model_config
 from src.shared.checkpoint_selection import ValidationCider, load_epoch_weights, select_best_checkpoint
 from src.shared.config import (
-    SEED,
+    SEED, KB_NAME,
     BATCH_SIZE, BEAM_SIZE, BEST_CHECKPOINT_PATH, RUN_CHECKPOINT_DIR,
     CUE_TEXT_BATCH_SIZE, FUSION_CONTEXT_TYPE, FUSION_CUE_COLUMNS, FUSION_CUE_TYPES, MAX_LENGTH, NUM_WORKERS,
     VAL_DF_PATH, VAL_I2T_PATH, VAL_VISUAL_FEATURES_PATH,
@@ -54,7 +54,7 @@ def main() -> None:
 
     def evaluate_checkpoint(checkpoint_path):
         epoch = load_epoch_weights(checkpoint_path, accelerator.unwrap_model(model), vocab, model_config)
-        accelerator.print(f"Generating validation captions for epoch {epoch:02d}")
+        accelerator.print(f"Generating validation captions for epoch {epoch:02d}; KB={KB_NAME}")
         captions = generate_captions(
             model, loader, vocab, BEAM_SIZE, MAX_LENGTH, accelerator, cue_encoder,
             length_penalty=1.0, show_progress=True, include_cls_token=False,
@@ -63,7 +63,7 @@ def main() -> None:
         return epoch, score
 
     settings = {
-        "selection_metric": "CIDEr", "split": "val_grouped", "seed": SEED,
+        "selection_metric": "CIDEr", "split": "val_grouped", "seed": SEED, "kb_name": KB_NAME,
         "validation_path": str(VAL_DF_PATH), "num_images": len(val_df),
         "beam_size": BEAM_SIZE, "max_length": MAX_LENGTH, "length_penalty": 1.0,
         "caption_sort_by": TEXT_RAG_CAPTION_SORT_BY, "top_k": CONTEXT_TOP_K,

@@ -88,7 +88,7 @@ def main() -> None:
     )
     model, optimizer, scheduler = accelerator.prepare(model, optimizer, lr_schedule)
     accelerator.print(
-        f"ViCCap; run mode={RUN_MODE}; context={FUSION_CONTEXT_TYPE}; "
+        f"ViCCap; run mode={RUN_MODE}; KB={model_config['kb_name']}; context={FUSION_CONTEXT_TYPE}; "
         f"cue types={','.join(FUSION_CUE_TYPES) if FUSION_CONTEXT_TYPE != 'captions' else 'n/a'}; "
         f"sort={TEXT_RAG_CAPTION_SORT_BY}; top-k={CONTEXT_TOP_K}; "
         f"batch/GPU={BATCH_SIZE}; global batch={BATCH_SIZE * accelerator.num_processes}; "
